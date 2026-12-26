@@ -1,5 +1,8 @@
 build
 build.*
+build-znver4/
+dist-znver4/
+subprojects/.wraplock
 vkd3d-proton-*.tar.zst
 vkd3d-proton-*/
 /profiles/vulkan
