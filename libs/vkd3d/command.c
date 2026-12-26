@@ -557,15 +557,65 @@ static void vkd3d_waiting_fence_release_fence(struct vkd3d_fence_worker *worker,
     d3d12_fence_iface_dec_ref(info->fence);
 }
 
+static inline bool vkd3d_zc_pipe_try_write_exact(ZcPosixFastPipe *fp, uint8_t *ring,
+        const void *src, size_t len)
+{
+    uint64_t tail = atomic_load_explicit(&fp->tail, memory_order_relaxed);
+    uint64_t head = atomic_load_explicit(&fp->head, memory_order_acquire);
+    if ((uint64_t)fp->capacity - (tail - head) < (uint64_t)len)
+        return false;
+    return zc_fp_write(fp, ring, src, len) == (ptrdiff_t)len;
+}
+
+static inline bool vkd3d_zc_pipe_try_read_exact(ZcPosixFastPipe *fp, const uint8_t *ring,
+        void *dst, size_t len)
+{
+    uint64_t head = atomic_load_explicit(&fp->head, memory_order_relaxed);
+    uint64_t tail = atomic_load_explicit(&fp->tail, memory_order_acquire);
+    if (tail - head < (uint64_t)len)
+        return false;
+    return zc_fp_read(fp, ring, dst, len) == (ptrdiff_t)len;
+}
+
 HRESULT vkd3d_enqueue_timeline_semaphore(struct vkd3d_fence_worker *worker,
         const struct vkd3d_fence_wait_info *fence_info,
         const struct vkd3d_queue_timeline_trace_cookie *timeline_cookie)
 {
     struct vkd3d_waiting_fence *waiting_fence;
+    struct vkd3d_waiting_fence fast_wf;
     int rc;
 
     TRACE("worker %p, vk_semaphore %p, vk_semaphore_value %#"PRIx64", callback %p.\n",
             worker, fence_info->vk_semaphore, fence_info->vk_semaphore_value, fence_info->release_callback);
+
+    /* ZC 0-syscall fast path: ZcPosixFastMutex + ZcPosixFastPipe (no pthread_mutex, no cond_signal unless sleeping) */
+    if (worker->zc_fence_ring)
+    {
+        memcpy(&fast_wf.fence_info, fence_info, sizeof(*fence_info));
+        if (timeline_cookie)
+        {
+            fast_wf.timeline_cookie = *timeline_cookie;
+            vkd3d_queue_timeline_trace_begin_execute(&worker->device->queue_timeline_trace, *timeline_cookie);
+        }
+        else
+            memset(&fast_wf.timeline_cookie, 0, sizeof(fast_wf.timeline_cookie));
+
+        zc_fm_lock(&worker->zc_fence_wlock);
+        if (atomic_load_explicit(&worker->zc_fence_overflow, memory_order_acquire) == 0u &&
+                vkd3d_zc_pipe_try_write_exact(&worker->zc_fence_pipe, worker->zc_fence_ring, &fast_wf, sizeof(fast_wf)))
+        {
+            zc_fm_unlock(&worker->zc_fence_wlock);
+            atomic_thread_fence(memory_order_seq_cst);
+            if (atomic_load_explicit(&worker->zc_fence_sleeping, memory_order_acquire) != 0u)
+            {
+                pthread_mutex_lock(&worker->mutex);
+                pthread_cond_signal(&worker->cond);
+                pthread_mutex_unlock(&worker->mutex);
+            }
+            return S_OK;
+        }
+        zc_fm_unlock(&worker->zc_fence_wlock);
+    }
 
     if ((rc = pthread_mutex_lock(&worker->mutex)))
     {
@@ -603,6 +653,7 @@ HRESULT vkd3d_enqueue_timeline_semaphore(struct vkd3d_fence_worker *worker,
     else
         memset(&waiting_fence->timeline_cookie, 0, sizeof(waiting_fence->timeline_cookie));
     ++worker->enqueued_fence_count;
+    atomic_store_explicit(&worker->zc_fence_overflow, 1u, memory_order_release);
 
     pthread_cond_signal(&worker->cond);
     pthread_mutex_unlock(&worker->mutex);
@@ -649,7 +700,32 @@ static void vkd3d_wait_for_gpu_timeline_semaphore(struct vkd3d_fence_worker *wor
         if (VKD3D_CONFIG_FLAG_IS_SET(BREADCRUMBS) || VKD3D_CONFIG_FLAG_IS_SET(FAULT))
             timeout = 5000000000ull;
 
-        vr = VK_CALL(vkWaitSemaphores(device->vk_device, &wait_info, timeout));
+        /* ZC low-latency GPU timeline poll: catch short completions in userspace via
+         * vkGetSemaphoreCounterValue + ZC_FM_SPIN_PAUSE before blocking in kernel vkWaitSemaphores. */
+        {
+            uint64_t cur_val = 0;
+            unsigned int spin = 0;
+            vr = VK_TIMEOUT;
+            for (spin = 0; spin < 128u; ++spin)
+            {
+                VkResult qr = VK_CALL(vkGetSemaphoreCounterValue(device->vk_device,
+                        fence->fence_info.vk_semaphore, &cur_val));
+                if (qr != VK_SUCCESS)
+                {
+                    vr = qr;
+                    break;
+                }
+                if (cur_val >= fence->fence_info.vk_semaphore_value)
+                {
+                    vr = VK_SUCCESS;
+                    break;
+                }
+                ZC_FM_SPIN_PAUSE();
+                ZC_FM_SPIN_PAUSE();
+            }
+            if (vr == VK_TIMEOUT)
+                vr = VK_CALL(vkWaitSemaphores(device->vk_device, &wait_info, timeout));
+        }
 
         if (vr == VK_SUCCESS && fence->fence_info.vk_semaphore == queue->vkd3d_queue->submission_timeline)
             vkd3d_queue_update_observed_cpu_timeline(queue->vkd3d_queue, fence->fence_info.vk_semaphore_value);
@@ -718,6 +794,40 @@ static void *vkd3d_fence_worker_main(void *arg)
 
     for (;;)
     {
+        struct vkd3d_waiting_fence fast_wf;
+
+        /* ZC lock-free consumer fast path: drain ZcPosixFastPipe with zero mutex/syscall */
+        if (worker->zc_fence_ring)
+        {
+            bool drained = false;
+            while (vkd3d_zc_pipe_try_read_exact(&worker->zc_fence_pipe, worker->zc_fence_ring,
+                    &fast_wf, sizeof(fast_wf)))
+            {
+                vkd3d_wait_for_gpu_timeline_semaphore(worker, &fast_wf);
+                drained = true;
+            }
+            if (drained && atomic_load_explicit(&worker->zc_fence_overflow, memory_order_acquire) == 0u)
+            {
+                unsigned int spin;
+                bool got_more = false;
+                for (spin = 0; spin < 2048u; ++spin)
+                {
+                    uint64_t head = atomic_load_explicit(&worker->zc_fence_pipe.head, memory_order_relaxed);
+                    uint64_t tail = atomic_load_explicit(&worker->zc_fence_pipe.tail, memory_order_acquire);
+                    if (tail - head >= (uint64_t)sizeof(fast_wf))
+                    {
+                        got_more = true;
+                        break;
+                    }
+                    if (atomic_load_explicit(&worker->zc_fence_overflow, memory_order_acquire) != 0u)
+                        break;
+                    ZC_FM_SPIN_PAUSE();
+                }
+                if (got_more)
+                    continue;
+            }
+        }
+
         if ((rc = pthread_mutex_lock(&worker->mutex)))
         {
             ERR("Failed to lock mutex, error %d.\n", rc);
@@ -726,12 +836,26 @@ static void *vkd3d_fence_worker_main(void *arg)
 
         if (!worker->enqueued_fence_count && !worker->should_exit)
         {
+            atomic_store_explicit(&worker->zc_fence_sleeping, 1u, memory_order_seq_cst);
+            if (worker->zc_fence_ring)
+            {
+                uint64_t head = atomic_load_explicit(&worker->zc_fence_pipe.head, memory_order_relaxed);
+                uint64_t tail = atomic_load_explicit(&worker->zc_fence_pipe.tail, memory_order_acquire);
+                if (tail - head >= (uint64_t)sizeof(fast_wf))
+                {
+                    atomic_store_explicit(&worker->zc_fence_sleeping, 0u, memory_order_release);
+                    pthread_mutex_unlock(&worker->mutex);
+                    continue;
+                }
+            }
             if ((rc = pthread_cond_wait(&worker->cond, &worker->mutex)))
             {
+                atomic_store_explicit(&worker->zc_fence_sleeping, 0u, memory_order_release);
                 ERR("Failed to wait on condition variable, error %d.\n", rc);
                 pthread_mutex_unlock(&worker->mutex);
                 break;
             }
+            atomic_store_explicit(&worker->zc_fence_sleeping, 0u, memory_order_release);
         }
 
         old_fences_size = cur_fences_size;
@@ -745,8 +869,18 @@ static void *vkd3d_fence_worker_main(void *arg)
         worker->enqueued_fence_count = 0;
         worker->enqueued_fences_size = old_fences_size;
         worker->enqueued_fences = old_fences;
+        if (cur_fence_count == 0)
+            atomic_store_explicit(&worker->zc_fence_overflow, 0u, memory_order_release);
 
         pthread_mutex_unlock(&worker->mutex);
+
+        /* Always drain older ring items before overflow array to preserve strict FIFO */
+        if (worker->zc_fence_ring)
+        {
+            while (vkd3d_zc_pipe_try_read_exact(&worker->zc_fence_pipe, worker->zc_fence_ring,
+                    &fast_wf, sizeof(fast_wf)))
+                vkd3d_wait_for_gpu_timeline_semaphore(worker, &fast_wf);
+        }
 
         for (i = 0; i < cur_fence_count; i++)
             vkd3d_wait_for_gpu_timeline_semaphore(worker, &cur_fences[i]);
@@ -774,6 +908,12 @@ static HRESULT vkd3d_fence_worker_start(struct vkd3d_fence_worker *worker,
     worker->enqueued_fence_count = 0;
     worker->enqueued_fences = NULL;
     worker->enqueued_fences_size = 0;
+
+    worker->zc_fence_ring = vkd3d_calloc(1, VKD3D_ZC_RING_CAP);
+    zc_fp_init(&worker->zc_fence_pipe, VKD3D_ZC_RING_CAP, true);
+    zc_fm_init(&worker->zc_fence_wlock, false);
+    atomic_init(&worker->zc_fence_sleeping, 0u);
+    atomic_init(&worker->zc_fence_overflow, 0u);
 
     if ((rc = pthread_mutex_init(&worker->mutex, NULL)))
     {
@@ -812,10 +952,13 @@ static HRESULT vkd3d_fence_worker_stop(struct vkd3d_fence_worker *worker,
     }
 
     worker->should_exit = true;
+    atomic_store_explicit(&worker->zc_fence_overflow, 1u, memory_order_release);
     pthread_cond_signal(&worker->cond);
     pthread_mutex_unlock(&worker->mutex);
     pthread_join(worker->thread, NULL);
 
+    vkd3d_free(worker->zc_fence_ring);
+    worker->zc_fence_ring = NULL;
     pthread_mutex_destroy(&worker->mutex);
     pthread_cond_destroy(&worker->cond);
 
@@ -23591,6 +23734,7 @@ VKD3D_METHODENTRY_NONSTATIC(ULONG) d3d12_command_queue_Release(ID3D12CommandQueu
 
         vkd3d_fence_worker_stop(&command_queue->fence_worker, device);
 
+        vkd3d_free(command_queue->zc_sub_ring);
         vkd3d_free(command_queue->submissions);
         vkd3d_free(command_queue->wait_semaphores);
         vkd3d_free(command_queue->wait_fences);
@@ -26467,9 +26611,18 @@ void d3d12_command_queue_add_submission_locked(struct d3d12_command_queue *queue
                                                const struct d3d12_command_queue_submission *sub)
 {
     vkd3d_atomic_uint32_increment(&queue->inflight_submissions, vkd3d_memory_order_relaxed);
+    if (queue->zc_sub_ring && queue->submissions_count == 0 &&
+            vkd3d_zc_pipe_try_write_exact(&queue->zc_sub_pipe, queue->zc_sub_ring, sub, sizeof(*sub)))
+    {
+        atomic_thread_fence(memory_order_seq_cst);
+        if (atomic_load_explicit(&queue->zc_queue_sleeping, memory_order_acquire) != 0u)
+            pthread_cond_signal(&queue->queue_cond);
+        return;
+    }
     vkd3d_array_reserve((void**)&queue->submissions, &queue->submissions_size,
                         queue->submissions_count + 1, sizeof(*queue->submissions));
     queue->submissions[queue->submissions_count++] = *sub;
+    atomic_store_explicit(&queue->zc_queue_overflow, 1u, memory_order_release);
     pthread_cond_signal(&queue->queue_cond);
 }
 
@@ -26557,14 +26710,67 @@ static void *d3d12_command_queue_submission_worker_main(void *userdata)
 
     for (;;)
     {
-        pthread_mutex_lock(&queue->queue_lock);
-        while (queue->submissions_count == 0)
-            pthread_cond_wait(&queue->queue_cond, &queue->queue_lock);
+        /* ZC lock-free SPSC ring pop + adaptive ZC_FM_SPIN_PAUSE (0 mutex, 0 memmove, 0 futex) */
+        bool got_sub = false;
+        if (queue->zc_sub_ring)
+        {
+            if (vkd3d_zc_pipe_try_read_exact(&queue->zc_sub_pipe, queue->zc_sub_ring,
+                    &submission, sizeof(submission)))
+            {
+                got_sub = true;
+            }
+            else if (atomic_load_explicit(&queue->zc_queue_overflow, memory_order_acquire) == 0u)
+            {
+                unsigned int spin;
+                for (spin = 0; spin < 2500u; ++spin)
+                {
+                    if (vkd3d_zc_pipe_try_read_exact(&queue->zc_sub_pipe, queue->zc_sub_ring,
+                            &submission, sizeof(submission)))
+                    {
+                        got_sub = true;
+                        break;
+                    }
+                    if (atomic_load_explicit(&queue->zc_queue_overflow, memory_order_acquire) != 0u)
+                        break;
+                    ZC_FM_SPIN_PAUSE();
+                }
+            }
+        }
 
-        queue->submissions_count--;
-        submission = queue->submissions[0];
-        memmove(queue->submissions, queue->submissions + 1, queue->submissions_count * sizeof(submission));
-        pthread_mutex_unlock(&queue->queue_lock);
+        if (!got_sub)
+        {
+            pthread_mutex_lock(&queue->queue_lock);
+            for (;;)
+            {
+                if (queue->zc_sub_ring &&
+                        vkd3d_zc_pipe_try_read_exact(&queue->zc_sub_pipe, queue->zc_sub_ring,
+                                &submission, sizeof(submission)))
+                {
+                    break;
+                }
+                if (queue->submissions_count > 0)
+                {
+                    queue->submissions_count--;
+                    submission = queue->submissions[0];
+                    memmove(queue->submissions, queue->submissions + 1,
+                            queue->submissions_count * sizeof(submission));
+                    if (queue->submissions_count == 0)
+                        atomic_store_explicit(&queue->zc_queue_overflow, 0u, memory_order_release);
+                    break;
+                }
+                atomic_store_explicit(&queue->zc_queue_sleeping, 1u, memory_order_seq_cst);
+                if (queue->zc_sub_ring &&
+                        vkd3d_zc_pipe_try_read_exact(&queue->zc_sub_pipe, queue->zc_sub_ring,
+                                &submission, sizeof(submission)))
+                {
+                    atomic_store_explicit(&queue->zc_queue_sleeping, 0u, memory_order_release);
+                    break;
+                }
+                pthread_cond_wait(&queue->queue_cond, &queue->queue_lock);
+                atomic_store_explicit(&queue->zc_queue_sleeping, 0u, memory_order_release);
+            }
+            pthread_mutex_unlock(&queue->queue_lock);
+        }
 
         if (submission.type != VKD3D_SUBMISSION_BIND_SPARSE)
             d3d12_command_queue_flush_bind_sparse(queue);
@@ -26731,6 +26937,11 @@ static HRESULT d3d12_command_queue_init(struct d3d12_command_queue *queue,
     queue->submissions_size = 0;
     queue->drain_count = 0;
     queue->queue_drain_count = 0;
+
+    queue->zc_sub_ring = vkd3d_calloc(1, VKD3D_ZC_RING_CAP);
+    zc_fp_init(&queue->zc_sub_pipe, VKD3D_ZC_RING_CAP, true);
+    atomic_init(&queue->zc_queue_sleeping, 0u);
+    atomic_init(&queue->zc_queue_overflow, 0u);
 
     if ((rc = pthread_mutex_init(&queue->queue_lock, NULL)) < 0)
     {
