@@ -1,9 +1,8 @@
 vkd3d_shader_src = [
-  'checksum.c',
+  'zc_dxbc_checksum_abi.c',
   'dxil.c',
   'dxbc.c',
   'vkd3d_shader_main.c',
-  '3rdparty/md5/zc_md5_abi.c',
 ]
 
 vkd3d_shader_lib = static_library('vkd3d-shader', vkd3d_shader_src,
