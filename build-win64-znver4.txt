@@ -7,8 +7,10 @@ widl-mingw-tools-fallback = 'x86_64-w64-mingw32-widl'
 windres = 'x86_64-w64-mingw32-windres'
 
 [built-in options]
-c_args = ['-march=znver4', '-mtune=znver4', '-mno-avx512f', '-mprefer-vector-width=256', '-O3', '-fno-semantic-interposition']
-cpp_args = ['-march=znver4', '-mtune=znver4', '-mno-avx512f', '-mprefer-vector-width=256', '-O3', '-fno-semantic-interposition']
+c_args = ['-march=znver4', '-mtune=znver4', '-mno-avx512f', '-mprefer-vector-width=256', '-O3', '-fno-semantic-interposition', '-ffunction-sections', '-fdata-sections', '-I/usr/local/include/zc_csrc']
+cpp_args = ['-march=znver4', '-mtune=znver4', '-mno-avx512f', '-mprefer-vector-width=256', '-O3', '-fno-semantic-interposition', '-ffunction-sections', '-fdata-sections', '-I/usr/local/include/zc_csrc']
+c_link_args = ['-Wl,--gc-sections']
+cpp_link_args = ['-Wl,--gc-sections']
 
 [properties]
 needs_exe_wrapper = true
