@@ -23734,6 +23734,8 @@ VKD3D_METHODENTRY_NONSTATIC(ULONG) d3d12_command_queue_Release(ID3D12CommandQueu
 
         vkd3d_fence_worker_stop(&command_queue->fence_worker, device);
 
+        zc_fm_destroy(&command_queue->zc_sub_wlock);
+        vkd3d_free(command_queue->zc_exec_slab);
         vkd3d_free(command_queue->zc_sub_ring);
         vkd3d_free(command_queue->submissions);
         vkd3d_free(command_queue->wait_semaphores);
@@ -24206,6 +24208,46 @@ static uint64_t d3d12_command_queue_latency_frame_id(struct d3d12_command_queue 
     return id;
 }
 
+static inline int32_t vkd3d_zc_exec_slab_alloc(struct d3d12_command_queue *queue,
+        size_t n_cmds, VkCommandBufferSubmitInfo **out_cmds, uint32_t **out_cost)
+{
+    uint32_t start, i;
+
+    if (!queue->zc_exec_slab || n_cmds == 0 || n_cmds > VKD3D_ZC_EXEC_SLAB_MAX_CMDS)
+        return -1;
+
+    start = atomic_fetch_add_explicit(&queue->zc_exec_slab_cursor, 1u, memory_order_relaxed);
+    for (i = 0; i < 8u; ++i)
+    {
+        uint32_t idx = (start + i) & (VKD3D_ZC_EXEC_SLAB_SLOTS - 1u);
+        uint32_t expected = 0u;
+        if (atomic_compare_exchange_strong_explicit(&queue->zc_exec_slab[idx].in_use,
+                &expected, 1u, memory_order_acquire, memory_order_relaxed))
+        {
+            memset(queue->zc_exec_slab[idx].cmds, 0, n_cmds * sizeof(VkCommandBufferSubmitInfo));
+            memset(queue->zc_exec_slab[idx].cmd_cost, 0, n_cmds * sizeof(uint32_t));
+            *out_cmds = queue->zc_exec_slab[idx].cmds;
+            *out_cost = queue->zc_exec_slab[idx].cmd_cost;
+            return (int32_t)idx;
+        }
+    }
+    return -1;
+}
+
+static inline void vkd3d_zc_exec_slab_free(struct d3d12_command_queue *queue,
+        int32_t slot, VkCommandBufferSubmitInfo *cmds, uint32_t *cmd_cost)
+{
+    if (slot >= 0 && slot < (int32_t)VKD3D_ZC_EXEC_SLAB_SLOTS && queue->zc_exec_slab)
+    {
+        atomic_store_explicit(&queue->zc_exec_slab[slot].in_use, 0u, memory_order_release);
+    }
+    else
+    {
+        vkd3d_free(cmds);
+        vkd3d_free(cmd_cost);
+    }
+}
+
 VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQueue *iface,
         UINT command_list_count, ID3D12CommandList * const *command_lists)
 {
@@ -24224,6 +24266,7 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
 #endif
     unsigned int cmd_submit_count;
     bool hazard_query_resets;
+    int32_t zc_slab_slot;
     uint32_t *cmd_cost;
     unsigned int iter;
     unsigned int i;
@@ -24303,22 +24346,26 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
             num_command_buffers++;
     }
 
-    if (!(buffers = vkd3d_calloc(num_command_buffers, sizeof(*buffers))))
+    zc_slab_slot = vkd3d_zc_exec_slab_alloc(command_queue, num_command_buffers, &buffers, &cmd_cost);
+    if (zc_slab_slot < 0)
     {
-        ERR("Failed to allocate command buffer array.\n");
-        return;
+        if (!(buffers = vkd3d_calloc(num_command_buffers, sizeof(*buffers))))
+        {
+            ERR("Failed to allocate command buffer array.\n");
+            return;
+        }
+        if (!(cmd_cost = vkd3d_calloc(num_command_buffers, sizeof(*cmd_cost))))
+        {
+            ERR("Failed to allocate command buffer cost array.\n");
+            vkd3d_free(buffers);
+            return;
+        }
     }
 
     if (!(allocators = vkd3d_calloc(command_list_count, sizeof(*allocators))))
     {
         ERR("Failed to allocate outstanding submissions count.\n");
-        vkd3d_free(buffers);
-        return;
-    }
-
-    if (!(cmd_cost = vkd3d_calloc(num_command_buffers, sizeof(*cmd_cost))))
-    {
-        ERR("Failed to allocate command buffer cost array.\n");
+        vkd3d_zc_exec_slab_free(command_queue, zc_slab_slot, buffers, cmd_cost);
         return;
     }
 
@@ -24397,8 +24444,7 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
             }
 
             vkd3d_free(allocators);
-            vkd3d_free(buffers);
-            vkd3d_free(cmd_cost);
+            vkd3d_zc_exec_slab_free(command_queue, zc_slab_slot, buffers, cmd_cost);
 #ifdef VKD3D_ENABLE_BREADCRUMBS
             vkd3d_free(breadcrumb_indices);
 #endif
@@ -24595,6 +24641,7 @@ VKD3D_METHODENTRY(void) d3d12_command_queue_ExecuteCommandLists(ID3D12CommandQue
     sub.execute.cmd_count = cmd_submit_count;
     sub.execute.command_allocators = allocators;
     sub.execute.num_command_allocators = command_list_count;
+    sub.execute.zc_slab_slot = zc_slab_slot;
     for (i = 0; i < command_list_count; i++)
         d3d12_command_allocator_inc_ref(allocators[i]);
     sub.execute.low_latency_frame_id = d3d12_command_queue_latency_frame_id(command_queue);
@@ -26611,12 +26658,24 @@ void d3d12_command_queue_add_submission_locked(struct d3d12_command_queue *queue
                                                const struct d3d12_command_queue_submission *sub)
 {
     vkd3d_atomic_uint32_increment(&queue->inflight_submissions, vkd3d_memory_order_relaxed);
-    if (queue->zc_sub_ring && queue->submissions_count == 0 &&
-            vkd3d_zc_pipe_try_write_exact(&queue->zc_sub_pipe, queue->zc_sub_ring, sub, sizeof(*sub)))
+    if (queue->zc_sub_ring)
     {
-        atomic_thread_fence(memory_order_seq_cst);
-        if (atomic_load_explicit(&queue->zc_queue_sleeping, memory_order_acquire) != 0u)
-            pthread_cond_signal(&queue->queue_cond);
+        zc_fm_lock(&queue->zc_sub_wlock);
+        if (queue->submissions_count == 0 &&
+                vkd3d_zc_pipe_try_write_exact(&queue->zc_sub_pipe, queue->zc_sub_ring, sub, sizeof(*sub)))
+        {
+            zc_fm_unlock(&queue->zc_sub_wlock);
+            atomic_thread_fence(memory_order_seq_cst);
+            if (atomic_load_explicit(&queue->zc_queue_sleeping, memory_order_acquire) != 0u)
+                pthread_cond_signal(&queue->queue_cond);
+            return;
+        }
+        vkd3d_array_reserve((void**)&queue->submissions, &queue->submissions_size,
+                            queue->submissions_count + 1, sizeof(*queue->submissions));
+        queue->submissions[queue->submissions_count++] = *sub;
+        atomic_store_explicit(&queue->zc_queue_overflow, 1u, memory_order_release);
+        zc_fm_unlock(&queue->zc_sub_wlock);
+        pthread_cond_signal(&queue->queue_cond);
         return;
     }
     vkd3d_array_reserve((void**)&queue->submissions, &queue->submissions_size,
@@ -26634,6 +26693,51 @@ static void d3d12_command_queue_add_submission(struct d3d12_command_queue *queue
     if (d3d12_device_use_embedded_mutable_descriptors(queue->device))
         vkd3d_memcpy_non_temporal_barrier();
 
+    if (queue->zc_sub_ring)
+    {
+        bool need_wake;
+        bool got_wlock = false;
+        bool pushed = false;
+        unsigned int tries;
+
+        for (tries = 0; tries < 64u; ++tries)
+        {
+            if (zc_fm_trylock(&queue->zc_sub_wlock) == 0)
+            {
+                got_wlock = true;
+                break;
+            }
+            ZC_FM_SPIN_PAUSE();
+        }
+
+        if (got_wlock)
+        {
+            if (atomic_load_explicit(&queue->zc_queue_serialized, memory_order_acquire) == 0u &&
+                    atomic_load_explicit(&queue->zc_queue_overflow, memory_order_acquire) == 0u)
+            {
+                vkd3d_atomic_uint32_increment(&queue->inflight_submissions, vkd3d_memory_order_relaxed);
+                if (vkd3d_zc_pipe_try_write_exact(&queue->zc_sub_pipe, queue->zc_sub_ring, sub, sizeof(*sub)))
+                    pushed = true;
+                else
+                    vkd3d_atomic_uint32_decrement(&queue->inflight_submissions, vkd3d_memory_order_relaxed);
+            }
+            zc_fm_unlock(&queue->zc_sub_wlock);
+        }
+
+        if (pushed)
+        {
+            atomic_thread_fence(memory_order_seq_cst);
+            need_wake = atomic_load_explicit(&queue->zc_queue_sleeping, memory_order_acquire) != 0u;
+            if (need_wake)
+            {
+                pthread_mutex_lock(&queue->queue_lock);
+                pthread_cond_signal(&queue->queue_cond);
+                pthread_mutex_unlock(&queue->queue_lock);
+            }
+            return;
+        }
+    }
+
     pthread_mutex_lock(&queue->queue_lock);
     d3d12_command_queue_add_submission_locked(queue, sub);
     pthread_mutex_unlock(&queue->queue_lock);
@@ -26649,6 +26753,7 @@ static void d3d12_command_queue_acquire_serialized(struct d3d12_command_queue *q
     sub.type = VKD3D_SUBMISSION_DRAIN;
 
     pthread_mutex_lock(&queue->queue_lock);
+    atomic_store_explicit(&queue->zc_queue_serialized, 1u, memory_order_release);
 
     current_drain = ++queue->drain_count;
     d3d12_command_queue_add_submission_locked(queue, &sub);
@@ -26659,6 +26764,7 @@ static void d3d12_command_queue_acquire_serialized(struct d3d12_command_queue *q
 
 static void d3d12_command_queue_release_serialized(struct d3d12_command_queue *queue)
 {
+    atomic_store_explicit(&queue->zc_queue_serialized, 0u, memory_order_release);
     pthread_mutex_unlock(&queue->queue_lock);
 }
 
@@ -26838,8 +26944,8 @@ static void *d3d12_command_queue_submission_worker_main(void *userdata)
              * outstanding_submission_counters and queue_timeline_indices allocations.
              * The atomic counters are decremented when the submission is observed to be freed.
              * On error, the counters are freed early, so there is no risk of leak. */
-            vkd3d_free(submission.execute.cmd);
-            vkd3d_free(submission.execute.cmd_cost);
+            vkd3d_zc_exec_slab_free(queue, submission.execute.zc_slab_slot,
+                    submission.execute.cmd, submission.execute.cmd_cost);
             vkd3d_free(submission.execute.transitions);
 #ifdef VKD3D_ENABLE_BREADCRUMBS
             for (i = 0; i < submission.execute.breadcrumb_indices_count; i++)
@@ -26940,8 +27046,12 @@ static HRESULT d3d12_command_queue_init(struct d3d12_command_queue *queue,
 
     queue->zc_sub_ring = vkd3d_calloc(1, VKD3D_ZC_RING_CAP);
     zc_fp_init(&queue->zc_sub_pipe, VKD3D_ZC_RING_CAP, true);
+    zc_fm_init(&queue->zc_sub_wlock, false);
+    atomic_init(&queue->zc_queue_serialized, 0u);
     atomic_init(&queue->zc_queue_sleeping, 0u);
     atomic_init(&queue->zc_queue_overflow, 0u);
+    queue->zc_exec_slab = vkd3d_calloc(VKD3D_ZC_EXEC_SLAB_SLOTS, sizeof(*queue->zc_exec_slab));
+    atomic_init(&queue->zc_exec_slab_cursor, 0u);
 
     if ((rc = pthread_mutex_init(&queue->queue_lock, NULL)) < 0)
     {
@@ -27001,6 +27111,9 @@ fail_create_semaphore:
 fail_pthread_cond:
     pthread_mutex_destroy(&queue->queue_lock);
 fail:
+    zc_fm_destroy(&queue->zc_sub_wlock);
+    vkd3d_free(queue->zc_exec_slab);
+    vkd3d_free(queue->zc_sub_ring);
     d3d12_device_unmap_vkd3d_queue(queue->vkd3d_queue, queue);
     return hr;
 }

@@ -63,6 +63,15 @@
 #endif
 
 #define VKD3D_ZC_RING_CAP 65536u
+#define VKD3D_ZC_EXEC_SLAB_SLOTS 64u
+#define VKD3D_ZC_EXEC_SLAB_MAX_CMDS 16u
+
+struct vkd3d_zc_exec_slab
+{
+    _Alignas(64) _Atomic uint32_t in_use;
+    VkCommandBufferSubmitInfo cmds[VKD3D_ZC_EXEC_SLAB_MAX_CMDS];
+    uint32_t cmd_cost[VKD3D_ZC_EXEC_SLAB_MAX_CMDS];
+};
 
 #define VK_CALL(f) (vk_procs->f)
 
@@ -3843,6 +3852,7 @@ struct d3d12_command_queue_submission_execute
     struct d3d12_command_allocator **command_allocators;
     UINT cmd_count;
     UINT num_command_allocators;
+    int32_t zc_slab_slot;
     uint64_t low_latency_frame_id;
 
     struct vkd3d_initial_transition *transitions;
@@ -3960,8 +3970,12 @@ struct d3d12_command_queue
     /* ZC 0-syscall fast submission ring (eliminates memmove + futex wakeups on active frames) */
     _Alignas(64) ZcPosixFastPipe zc_sub_pipe;
     uint8_t *zc_sub_ring;
+    _Alignas(64) ZcPosixFastMutex zc_sub_wlock;
+    _Alignas(64) _Atomic uint32_t zc_queue_serialized;
     _Alignas(64) _Atomic uint32_t zc_queue_sleeping;
     _Alignas(64) _Atomic uint32_t zc_queue_overflow;
+    struct vkd3d_zc_exec_slab *zc_exec_slab;
+    _Alignas(64) _Atomic uint32_t zc_exec_slab_cursor;
 
     struct d3d12_command_queue_submission *submissions;
     size_t submissions_count;

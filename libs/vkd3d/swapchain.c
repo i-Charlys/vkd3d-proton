@@ -24,6 +24,17 @@
 #include "vkd3d_private.h"
 #include "vkd3d_timestamp_profiler.h"
 
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeclaration-after-statement"
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#endif
+#include "zc_frame_sync_v1.h"
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+
 static inline bool vkd3d_swapchain_present_mode_parse(const char *string, VkPresentModeKHR *present_mode)
 {
     struct present_mode_entry
@@ -178,6 +189,10 @@ struct dxgi_vk_swap_chain
 
     bool debug_latency;
     bool swapchain_maintenance1;
+
+    zc_fs_ctx_t zc_fs;
+    uint64_t zc_fs_frame_id;
+    bool zc_fs_force_active;
 
     struct
     {
@@ -1069,6 +1084,41 @@ static void dxgi_vk_swap_chain_wait_internal_handle(struct dxgi_vk_swap_chain *c
             chain->frame_latency_event_internal_wait_counts--;
         }
     }
+
+    if (chain->zc_fs.cfg.enabled)
+    {
+        uint64_t now_ns = vkd3d_get_current_time_ns();
+        uint64_t wake_ns = now_ns;
+        uint64_t planned_wake_ns = now_ns;
+
+        if (chain->zc_fs_frame_id > 0u)
+        {
+            zc_fs_mark_present(&chain->zc_fs, chain->zc_fs_frame_id, now_ns, now_ns, 0u);
+            zc_fs_retire_frame(&chain->zc_fs, chain->zc_fs_frame_id);
+        }
+
+        if (!low_latency_enable || chain->zc_fs_force_active)
+        {
+            zc_fs_wait_plan_t plan;
+            if (zc_fs_compute_wait(&chain->zc_fs, now_ns, &plan) == ZC_FS_OK)
+            {
+                planned_wake_ns = plan.target_start_ns ? plan.target_start_ns : now_ns;
+                if (plan.active_spin_ns > 0u)
+                {
+                    uint64_t spin_cap = plan.active_spin_ns;
+                    uint64_t deadline_ns;
+                    if (spin_cap > 150000ULL)
+                        spin_cap = 150000ULL;
+                    deadline_ns = now_ns + spin_cap;
+                    while ((wake_ns = vkd3d_get_current_time_ns()) < deadline_ns)
+                        ZC_FM_SPIN_PAUSE();
+                }
+            }
+        }
+
+        chain->zc_fs_frame_id++;
+        zc_fs_begin_frame(&chain->zc_fs, chain->zc_fs_frame_id, now_ns, wake_ns, planned_wake_ns);
+    }
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_vk_swap_chain_Present(IDXGIVkSwapChain2 *iface, UINT SyncInterval, UINT PresentFlags, const DXGI_PRESENT_PARAMETERS *pPresentParameters)
@@ -1568,6 +1618,26 @@ static HRESULT dxgi_vk_swap_chain_init_sync_objects(struct dxgi_vk_swap_chain *c
         latency_override = strtoul(env, NULL, 0);
         if (latency_override >= 1 && latency_override <= DXGI_MAX_SWAP_CHAIN_BUFFERS)
             chain->frame_latency_internal = latency_override;
+    }
+
+    {
+        zc_fs_config_t zc_fs_cfg;
+        char zc_fs_env[8];
+        uint32_t zc_fs_mode = 1u;
+
+        if (vkd3d_get_env_var("VKD3D_ZC_FRAME_SYNC", zc_fs_env, sizeof(zc_fs_env)))
+            zc_fs_mode = (uint32_t)strtoul(zc_fs_env, NULL, 0);
+
+        zc_fs_default_config(&zc_fs_cfg);
+        zc_fs_cfg.enabled = (zc_fs_mode != 0u) ? 1u : 0u;
+        zc_fs_cfg.aggressive_mode = 1u;
+        zc_fs_cfg.sync_mode = ZC_FS_SYNC_NONE;
+        zc_fs_cfg.display_refresh_period_ns = 4166667ULL;
+        zc_fs_cfg.spin_threshold_ns = 150000ULL;
+        zc_fs_cfg.max_wait_ns = 3500000ULL;
+        zc_fs_init(&chain->zc_fs, &zc_fs_cfg, chain->desc.Width, chain->desc.Height);
+        chain->zc_fs_frame_id = 0u;
+        chain->zc_fs_force_active = (zc_fs_mode >= 2u);
     }
 
     INFO("Ensure maximum latency of %u frames with KHR_present_wait.\n",
