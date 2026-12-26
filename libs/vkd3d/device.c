@@ -3285,6 +3285,19 @@ static HRESULT vkd3d_create_vk_device(struct d3d12_device *device,
         return hr;
     }
 
+    /* ZC Sovereign (TITAN RTX TU102 0x10de:0x1e02):
+     * Disable VK_NV_raw_access_chains natively to eliminate NVRM Xid 109 (CTX SWITCH TIMEOUT)
+     * in UE5 Niagara compute shaders on Turing without relying on external environment variables. */
+    if (device_properties.vendorID == VKD3D_VENDOR_ID_NVIDIA &&
+            device_properties.deviceID == 0x1e02)
+    {
+        if (device->vk_info.NV_raw_access_chains)
+        {
+            INFO("ZC TITAN RTX (TU102 0x1e02): disabling VK_NV_raw_access_chains (Xid 109 guard).\n");
+            device->vk_info.NV_raw_access_chains = false;
+        }
+    }
+
     /* Mark any user extensions that might be of use to us.
      * Need to do this here so that we can pass down PDF2 as necessary. */
     vkd3d_mark_enabled_user_extensions(&device->vk_info,
