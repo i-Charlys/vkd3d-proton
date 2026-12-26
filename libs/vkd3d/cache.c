@@ -3439,6 +3439,10 @@ static void *vkd3d_pipeline_library_disk_thread_main(void *userarg)
     int rc;
 
     vkd3d_set_thread_name("vkd3d-disk$");
+#ifdef _WIN32
+    /* ZC Sovereign (7900X3D): demote background shader disk writer to avoid CCD0/frame jitter. */
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
 
     if (cache->library->flags & VKD3D_PIPELINE_LIBRARY_FLAG_STREAM_ARCHIVE_PARSE_ASYNC)
     {
