@@ -1,0 +1,424 @@
+// Lifted from `vkd3d-shader/3rdparty/md5/md5.c` by `zc lift` (Zero-unsafe, Zero-malloc, AARA-verified)
+
+fn _zc_memcpy_bytes(dst: u8[], src: const u8[], n: i64) -> i64 {
+    lim := (n < dst.len) ? n : dst.len
+    lim2 := (lim < src.len) ? lim : src.len
+    for i in 0..lim2 {
+        dst[i] = src[i]
+    }
+    lim2
+}
+
+fn _zc_memset_bytes(dst: u8[], val: u8, n: i64) -> i64 {
+    lim := (n < dst.len) ? n : dst.len
+    for i in 0..lim {
+        dst[i] = val
+    }
+    lim
+}
+
+fn _zc_read_u32_le(data: const u8[], off: u64) -> u32 {
+    i := i64(off)
+    if (i < 0) || (i + 3 >= data.len) {
+        return 0u32
+    }
+    b0 := u32(data[i])
+    b1 := u32(data[i + 1]) << 8u32
+    b2 := u32(data[i + 2]) << 16u32
+    b3 := u32(data[i + 3]) << 24u32
+    b0 | b1 | b2 | b3
+}
+
+pub struct MD5_CTX {
+    lo: u32
+    hi: u32
+    a: u32
+    b: u32
+    c: u32
+    d: u32
+    buffer: u8[64]
+    block: u32[16]
+}
+
+fn body(ctx: &MD5_CTX, data: const u8[], _size_in: u64) -> u64 {
+    size: u64 := _size_in
+    c_ptr_idx: u64 := 0u64
+    a: u32 := 0u32
+    b: u32 := 0u32
+    c: u32 := 0u32
+    d: u32 := 0u32
+    saved_a: u32 := 0u32
+    saved_b: u32 := 0u32
+    saved_c: u32 := 0u32
+    saved_d: u32 := 0u32
+    c_ptr_idx = 0u64
+    a = ctx.a
+    b = ctx.b
+    c = ctx.c
+    d = ctx.d
+    for _dw_1 in 0..2147483647 {
+        saved_a = a
+        saved_b = b
+        saved_c = c
+        saved_d = d
+        a = a +% u32((i64(((d ^ (b & (c ^ d))) +% _zc_read_u32_le(data, c_ptr_idx +% 0u64))) + 3614090360))
+        a = u32((i64((a << u32(7i32))) | ((i64(a) & 4294967295) >> i64((32i32 - 7i32)))))
+        a = a +% b
+        d = d +% u32((i64(((c ^ (a & (b ^ c))) +% _zc_read_u32_le(data, c_ptr_idx +% 4u64))) + 3905402710))
+        d = u32((i64((d << u32(12i32))) | ((i64(d) & 4294967295) >> i64((32i32 - 12i32)))))
+        d = d +% a
+        c = c +% (((b ^ (d & (a ^ b))) +% _zc_read_u32_le(data, c_ptr_idx +% 8u64)) +% u32(606105819i32))
+        c = u32((i64((c << u32(17i32))) | ((i64(c) & 4294967295) >> i64((32i32 - 17i32)))))
+        c = c +% d
+        b = b +% u32((i64(((a ^ (c & (d ^ a))) +% _zc_read_u32_le(data, c_ptr_idx +% 12u64))) + 3250441966))
+        b = u32((i64((b << u32(22i32))) | ((i64(b) & 4294967295) >> i64((32i32 - 22i32)))))
+        b = b +% c
+        a = a +% u32((i64(((d ^ (b & (c ^ d))) +% _zc_read_u32_le(data, c_ptr_idx +% 16u64))) + 4118548399))
+        a = u32((i64((a << u32(7i32))) | ((i64(a) & 4294967295) >> i64((32i32 - 7i32)))))
+        a = a +% b
+        d = d +% (((c ^ (a & (b ^ c))) +% _zc_read_u32_le(data, c_ptr_idx +% 20u64)) +% u32(1200080426i32))
+        d = u32((i64((d << u32(12i32))) | ((i64(d) & 4294967295) >> i64((32i32 - 12i32)))))
+        d = d +% a
+        c = c +% u32((i64(((b ^ (d & (a ^ b))) +% _zc_read_u32_le(data, c_ptr_idx +% 24u64))) + 2821735955))
+        c = u32((i64((c << u32(17i32))) | ((i64(c) & 4294967295) >> i64((32i32 - 17i32)))))
+        c = c +% d
+        b = b +% u32((i64(((a ^ (c & (d ^ a))) +% _zc_read_u32_le(data, c_ptr_idx +% 28u64))) + 4249261313))
+        b = u32((i64((b << u32(22i32))) | ((i64(b) & 4294967295) >> i64((32i32 - 22i32)))))
+        b = b +% c
+        a = a +% (((d ^ (b & (c ^ d))) +% _zc_read_u32_le(data, c_ptr_idx +% 32u64)) +% u32(1770035416i32))
+        a = u32((i64((a << u32(7i32))) | ((i64(a) & 4294967295) >> i64((32i32 - 7i32)))))
+        a = a +% b
+        d = d +% u32((i64(((c ^ (a & (b ^ c))) +% _zc_read_u32_le(data, c_ptr_idx +% 36u64))) + 2336552879))
+        d = u32((i64((d << u32(12i32))) | ((i64(d) & 4294967295) >> i64((32i32 - 12i32)))))
+        d = d +% a
+        c = c +% u32((i64(((b ^ (d & (a ^ b))) +% _zc_read_u32_le(data, c_ptr_idx +% 40u64))) + 4294925233))
+        c = u32((i64((c << u32(17i32))) | ((i64(c) & 4294967295) >> i64((32i32 - 17i32)))))
+        c = c +% d
+        b = b +% u32((i64(((a ^ (c & (d ^ a))) +% _zc_read_u32_le(data, c_ptr_idx +% 44u64))) + 2304563134))
+        b = u32((i64((b << u32(22i32))) | ((i64(b) & 4294967295) >> i64((32i32 - 22i32)))))
+        b = b +% c
+        a = a +% (((d ^ (b & (c ^ d))) +% _zc_read_u32_le(data, c_ptr_idx +% 48u64)) +% u32(1804603682i32))
+        a = u32((i64((a << u32(7i32))) | ((i64(a) & 4294967295) >> i64((32i32 - 7i32)))))
+        a = a +% b
+        d = d +% u32((i64(((c ^ (a & (b ^ c))) +% _zc_read_u32_le(data, c_ptr_idx +% 52u64))) + 4254626195))
+        d = u32((i64((d << u32(12i32))) | ((i64(d) & 4294967295) >> i64((32i32 - 12i32)))))
+        d = d +% a
+        c = c +% u32((i64(((b ^ (d & (a ^ b))) +% _zc_read_u32_le(data, c_ptr_idx +% 56u64))) + 2792965006))
+        c = u32((i64((c << u32(17i32))) | ((i64(c) & 4294967295) >> i64((32i32 - 17i32)))))
+        c = c +% d
+        b = b +% (((a ^ (c & (d ^ a))) +% _zc_read_u32_le(data, c_ptr_idx +% 60u64)) +% u32(1236535329i32))
+        b = u32((i64((b << u32(22i32))) | ((i64(b) & 4294967295) >> i64((32i32 - 22i32)))))
+        b = b +% c
+        a = a +% u32((i64(((c ^ (d & (b ^ c))) +% _zc_read_u32_le(data, c_ptr_idx +% 4u64))) + 4129170786))
+        a = u32((i64((a << u32(5i32))) | ((i64(a) & 4294967295) >> i64((32i32 - 5i32)))))
+        a = a +% b
+        d = d +% u32((i64(((b ^ (c & (a ^ b))) +% _zc_read_u32_le(data, c_ptr_idx +% 24u64))) + 3225465664))
+        d = u32((i64((d << u32(9i32))) | ((i64(d) & 4294967295) >> i64((32i32 - 9i32)))))
+        d = d +% a
+        c = c +% (((a ^ (b & (d ^ a))) +% _zc_read_u32_le(data, c_ptr_idx +% 44u64)) +% u32(643717713i32))
+        c = u32((i64((c << u32(14i32))) | ((i64(c) & 4294967295) >> i64((32i32 - 14i32)))))
+        c = c +% d
+        b = b +% u32((i64(((d ^ (a & (c ^ d))) +% _zc_read_u32_le(data, c_ptr_idx +% 0u64))) + 3921069994))
+        b = u32((i64((b << u32(20i32))) | ((i64(b) & 4294967295) >> i64((32i32 - 20i32)))))
+        b = b +% c
+        a = a +% u32((i64(((c ^ (d & (b ^ c))) +% _zc_read_u32_le(data, c_ptr_idx +% 20u64))) + 3593408605))
+        a = u32((i64((a << u32(5i32))) | ((i64(a) & 4294967295) >> i64((32i32 - 5i32)))))
+        a = a +% b
+        d = d +% (((b ^ (c & (a ^ b))) +% _zc_read_u32_le(data, c_ptr_idx +% 40u64)) +% u32(38016083i32))
+        d = u32((i64((d << u32(9i32))) | ((i64(d) & 4294967295) >> i64((32i32 - 9i32)))))
+        d = d +% a
+        c = c +% u32((i64(((a ^ (b & (d ^ a))) +% _zc_read_u32_le(data, c_ptr_idx +% 60u64))) + 3634488961))
+        c = u32((i64((c << u32(14i32))) | ((i64(c) & 4294967295) >> i64((32i32 - 14i32)))))
+        c = c +% d
+        b = b +% u32((i64(((d ^ (a & (c ^ d))) +% _zc_read_u32_le(data, c_ptr_idx +% 16u64))) + 3889429448))
+        b = u32((i64((b << u32(20i32))) | ((i64(b) & 4294967295) >> i64((32i32 - 20i32)))))
+        b = b +% c
+        a = a +% (((c ^ (d & (b ^ c))) +% _zc_read_u32_le(data, c_ptr_idx +% 36u64)) +% u32(568446438i32))
+        a = u32((i64((a << u32(5i32))) | ((i64(a) & 4294967295) >> i64((32i32 - 5i32)))))
+        a = a +% b
+        d = d +% u32((i64(((b ^ (c & (a ^ b))) +% _zc_read_u32_le(data, c_ptr_idx +% 56u64))) + 3275163606))
+        d = u32((i64((d << u32(9i32))) | ((i64(d) & 4294967295) >> i64((32i32 - 9i32)))))
+        d = d +% a
+        c = c +% u32((i64(((a ^ (b & (d ^ a))) +% _zc_read_u32_le(data, c_ptr_idx +% 12u64))) + 4107603335))
+        c = u32((i64((c << u32(14i32))) | ((i64(c) & 4294967295) >> i64((32i32 - 14i32)))))
+        c = c +% d
+        b = b +% (((d ^ (a & (c ^ d))) +% _zc_read_u32_le(data, c_ptr_idx +% 32u64)) +% u32(1163531501i32))
+        b = u32((i64((b << u32(20i32))) | ((i64(b) & 4294967295) >> i64((32i32 - 20i32)))))
+        b = b +% c
+        a = a +% u32((i64(((c ^ (d & (b ^ c))) +% _zc_read_u32_le(data, c_ptr_idx +% 52u64))) + 2850285829))
+        a = u32((i64((a << u32(5i32))) | ((i64(a) & 4294967295) >> i64((32i32 - 5i32)))))
+        a = a +% b
+        d = d +% u32((i64(((b ^ (c & (a ^ b))) +% _zc_read_u32_le(data, c_ptr_idx +% 8u64))) + 4243563512))
+        d = u32((i64((d << u32(9i32))) | ((i64(d) & 4294967295) >> i64((32i32 - 9i32)))))
+        d = d +% a
+        c = c +% (((a ^ (b & (d ^ a))) +% _zc_read_u32_le(data, c_ptr_idx +% 28u64)) +% u32(1735328473i32))
+        c = u32((i64((c << u32(14i32))) | ((i64(c) & 4294967295) >> i64((32i32 - 14i32)))))
+        c = c +% d
+        b = b +% u32((i64(((d ^ (a & (c ^ d))) +% _zc_read_u32_le(data, c_ptr_idx +% 48u64))) + 2368359562))
+        b = u32((i64((b << u32(20i32))) | ((i64(b) & 4294967295) >> i64((32i32 - 20i32)))))
+        b = b +% c
+        a = a +% u32((i64((((b ^ c) ^ d) +% _zc_read_u32_le(data, c_ptr_idx +% 20u64))) + 4294588738))
+        a = u32((i64((a << u32(4i32))) | ((i64(a) & 4294967295) >> i64((32i32 - 4i32)))))
+        a = a +% b
+        d = d +% u32((i64(((a ^ (b ^ c)) +% _zc_read_u32_le(data, c_ptr_idx +% 32u64))) + 2272392833))
+        d = u32((i64((d << u32(11i32))) | ((i64(d) & 4294967295) >> i64((32i32 - 11i32)))))
+        d = d +% a
+        c = c +% ((((d ^ a) ^ b) +% _zc_read_u32_le(data, c_ptr_idx +% 44u64)) +% u32(1839030562i32))
+        c = u32((i64((c << u32(16i32))) | ((i64(c) & 4294967295) >> i64((32i32 - 16i32)))))
+        c = c +% d
+        b = b +% u32((i64(((c ^ (d ^ a)) +% _zc_read_u32_le(data, c_ptr_idx +% 56u64))) + 4259657740))
+        b = u32((i64((b << u32(23i32))) | ((i64(b) & 4294967295) >> i64((32i32 - 23i32)))))
+        b = b +% c
+        a = a +% u32((i64((((b ^ c) ^ d) +% _zc_read_u32_le(data, c_ptr_idx +% 4u64))) + 2763975236))
+        a = u32((i64((a << u32(4i32))) | ((i64(a) & 4294967295) >> i64((32i32 - 4i32)))))
+        a = a +% b
+        d = d +% (((a ^ (b ^ c)) +% _zc_read_u32_le(data, c_ptr_idx +% 16u64)) +% u32(1272893353i32))
+        d = u32((i64((d << u32(11i32))) | ((i64(d) & 4294967295) >> i64((32i32 - 11i32)))))
+        d = d +% a
+        c = c +% u32((i64((((d ^ a) ^ b) +% _zc_read_u32_le(data, c_ptr_idx +% 28u64))) + 4139469664))
+        c = u32((i64((c << u32(16i32))) | ((i64(c) & 4294967295) >> i64((32i32 - 16i32)))))
+        c = c +% d
+        b = b +% u32((i64(((c ^ (d ^ a)) +% _zc_read_u32_le(data, c_ptr_idx +% 40u64))) + 3200236656))
+        b = u32((i64((b << u32(23i32))) | ((i64(b) & 4294967295) >> i64((32i32 - 23i32)))))
+        b = b +% c
+        a = a +% ((((b ^ c) ^ d) +% _zc_read_u32_le(data, c_ptr_idx +% 52u64)) +% u32(681279174i32))
+        a = u32((i64((a << u32(4i32))) | ((i64(a) & 4294967295) >> i64((32i32 - 4i32)))))
+        a = a +% b
+        d = d +% u32((i64(((a ^ (b ^ c)) +% _zc_read_u32_le(data, c_ptr_idx +% 0u64))) + 3936430074))
+        d = u32((i64((d << u32(11i32))) | ((i64(d) & 4294967295) >> i64((32i32 - 11i32)))))
+        d = d +% a
+        c = c +% u32((i64((((d ^ a) ^ b) +% _zc_read_u32_le(data, c_ptr_idx +% 12u64))) + 3572445317))
+        c = u32((i64((c << u32(16i32))) | ((i64(c) & 4294967295) >> i64((32i32 - 16i32)))))
+        c = c +% d
+        b = b +% (((c ^ (d ^ a)) +% _zc_read_u32_le(data, c_ptr_idx +% 24u64)) +% u32(76029189i32))
+        b = u32((i64((b << u32(23i32))) | ((i64(b) & 4294967295) >> i64((32i32 - 23i32)))))
+        b = b +% c
+        a = a +% u32((i64((((b ^ c) ^ d) +% _zc_read_u32_le(data, c_ptr_idx +% 36u64))) + 3654602809))
+        a = u32((i64((a << u32(4i32))) | ((i64(a) & 4294967295) >> i64((32i32 - 4i32)))))
+        a = a +% b
+        d = d +% u32((i64(((a ^ (b ^ c)) +% _zc_read_u32_le(data, c_ptr_idx +% 48u64))) + 3873151461))
+        d = u32((i64((d << u32(11i32))) | ((i64(d) & 4294967295) >> i64((32i32 - 11i32)))))
+        d = d +% a
+        c = c +% ((((d ^ a) ^ b) +% _zc_read_u32_le(data, c_ptr_idx +% 60u64)) +% u32(530742520i32))
+        c = u32((i64((c << u32(16i32))) | ((i64(c) & 4294967295) >> i64((32i32 - 16i32)))))
+        c = c +% d
+        b = b +% u32((i64(((c ^ (d ^ a)) +% _zc_read_u32_le(data, c_ptr_idx +% 8u64))) + 3299628645))
+        b = u32((i64((b << u32(23i32))) | ((i64(b) & 4294967295) >> i64((32i32 - 23i32)))))
+        b = b +% c
+        a = a +% u32((i64(((c ^ (b | (~d))) +% _zc_read_u32_le(data, c_ptr_idx +% 0u64))) + 4096336452))
+        a = u32((i64((a << u32(6i32))) | ((i64(a) & 4294967295) >> i64((32i32 - 6i32)))))
+        a = a +% b
+        d = d +% (((b ^ (a | (~c))) +% _zc_read_u32_le(data, c_ptr_idx +% 28u64)) +% u32(1126891415i32))
+        d = u32((i64((d << u32(10i32))) | ((i64(d) & 4294967295) >> i64((32i32 - 10i32)))))
+        d = d +% a
+        c = c +% u32((i64(((a ^ (d | (~b))) +% _zc_read_u32_le(data, c_ptr_idx +% 56u64))) + 2878612391))
+        c = u32((i64((c << u32(15i32))) | ((i64(c) & 4294967295) >> i64((32i32 - 15i32)))))
+        c = c +% d
+        b = b +% u32((i64(((d ^ (c | (~a))) +% _zc_read_u32_le(data, c_ptr_idx +% 20u64))) + 4237533241))
+        b = u32((i64((b << u32(21i32))) | ((i64(b) & 4294967295) >> i64((32i32 - 21i32)))))
+        b = b +% c
+        a = a +% (((c ^ (b | (~d))) +% _zc_read_u32_le(data, c_ptr_idx +% 48u64)) +% u32(1700485571i32))
+        a = u32((i64((a << u32(6i32))) | ((i64(a) & 4294967295) >> i64((32i32 - 6i32)))))
+        a = a +% b
+        d = d +% u32((i64(((b ^ (a | (~c))) +% _zc_read_u32_le(data, c_ptr_idx +% 12u64))) + 2399980690))
+        d = u32((i64((d << u32(10i32))) | ((i64(d) & 4294967295) >> i64((32i32 - 10i32)))))
+        d = d +% a
+        c = c +% u32((i64(((a ^ (d | (~b))) +% _zc_read_u32_le(data, c_ptr_idx +% 40u64))) + 4293915773))
+        c = u32((i64((c << u32(15i32))) | ((i64(c) & 4294967295) >> i64((32i32 - 15i32)))))
+        c = c +% d
+        b = b +% u32((i64(((d ^ (c | (~a))) +% _zc_read_u32_le(data, c_ptr_idx +% 4u64))) + 2240044497))
+        b = u32((i64((b << u32(21i32))) | ((i64(b) & 4294967295) >> i64((32i32 - 21i32)))))
+        b = b +% c
+        a = a +% (((c ^ (b | (~d))) +% _zc_read_u32_le(data, c_ptr_idx +% 32u64)) +% u32(1873313359i32))
+        a = u32((i64((a << u32(6i32))) | ((i64(a) & 4294967295) >> i64((32i32 - 6i32)))))
+        a = a +% b
+        d = d +% u32((i64(((b ^ (a | (~c))) +% _zc_read_u32_le(data, c_ptr_idx +% 60u64))) + 4264355552))
+        d = u32((i64((d << u32(10i32))) | ((i64(d) & 4294967295) >> i64((32i32 - 10i32)))))
+        d = d +% a
+        c = c +% u32((i64(((a ^ (d | (~b))) +% _zc_read_u32_le(data, c_ptr_idx +% 24u64))) + 2734768916))
+        c = u32((i64((c << u32(15i32))) | ((i64(c) & 4294967295) >> i64((32i32 - 15i32)))))
+        c = c +% d
+        b = b +% (((d ^ (c | (~a))) +% _zc_read_u32_le(data, c_ptr_idx +% 52u64)) +% u32(1309151649i32))
+        b = u32((i64((b << u32(21i32))) | ((i64(b) & 4294967295) >> i64((32i32 - 21i32)))))
+        b = b +% c
+        a = a +% u32((i64(((c ^ (b | (~d))) +% _zc_read_u32_le(data, c_ptr_idx +% 16u64))) + 4149444226))
+        a = u32((i64((a << u32(6i32))) | ((i64(a) & 4294967295) >> i64((32i32 - 6i32)))))
+        a = a +% b
+        d = d +% u32((i64(((b ^ (a | (~c))) +% _zc_read_u32_le(data, c_ptr_idx +% 44u64))) + 3174756917))
+        d = u32((i64((d << u32(10i32))) | ((i64(d) & 4294967295) >> i64((32i32 - 10i32)))))
+        d = d +% a
+        c = c +% (((a ^ (d | (~b))) +% _zc_read_u32_le(data, c_ptr_idx +% 8u64)) +% u32(718787259i32))
+        c = u32((i64((c << u32(15i32))) | ((i64(c) & 4294967295) >> i64((32i32 - 15i32)))))
+        c = c +% d
+        b = b +% u32((i64(((d ^ (c | (~a))) +% _zc_read_u32_le(data, c_ptr_idx +% 36u64))) + 3951481745))
+        b = u32((i64((b << u32(21i32))) | ((i64(b) & 4294967295) >> i64((32i32 - 21i32)))))
+        b = b +% c
+        a = a +% saved_a
+        b = b +% saved_b
+        c = c +% saved_c
+        d = d +% saved_d
+        c_ptr_idx = c_ptr_idx +% 64u64
+        size = size -% 64u64
+        if !((size != 0u64)) {
+            stop
+        }
+    }
+    ctx.a = a
+    ctx.b = b
+    ctx.c = c
+    ctx.d = d
+    return c_ptr_idx
+}
+
+fn _zc_body_ctx_buf(ctx: &MD5_CTX) {
+    blk: u8[64] := [0u8; 64]
+    for i in 0..64 {
+        blk[i] = ctx.buffer[i]
+    }
+    _ := body(ctx, blk[0..64], 64u64)
+}
+
+pub fn zc_md5_init(ctx: &MD5_CTX) {
+    ctx.a = 0x67452301u32
+    ctx.b = 0xEFCDAB89u32
+    ctx.c = 0x98BADCFEu32
+    ctx.d = 0x10325476u32
+    ctx.lo = 0u32
+    ctx.hi = 0u32
+}
+
+pub fn zc_md5_update(ctx: &MD5_CTX, data: const u8[], _size_in: u64) {
+    size: u64 := _size_in
+    data_off: i64 := 0
+    saved_lo: u32 := ctx.lo
+    ctx.lo = u32(((u64(saved_lo) +% size) & 536870911u64))
+    if (ctx.lo < saved_lo) {
+        ctx.hi = ctx.hi +% 1u32
+    }
+    ctx.hi = ctx.hi +% u32((size >> 29u64))
+    used: u64 := u64((saved_lo & 63u32))
+    if (used != 0u64) {
+        available: u64 := 64u64 -% used
+        if (size < available) {
+            _ := _zc_memcpy_bytes(ctx.buffer[i64(used)..64], data[0..data.len], i64(size))
+            return
+        }
+        _ := _zc_memcpy_bytes(ctx.buffer[i64(used)..64], data[0..data.len], i64(available))
+        data_off = i64(available)
+        size = size -% available
+        _zc_body_ctx_buf(ctx)
+    }
+    if (size >= 64u64) {
+        blocks: u64 := size & (~63u64)
+        consumed: u64 := body(ctx, data[data_off..data.len], blocks)
+        data_off = data_off + i64(consumed)
+        size = size & 63u64
+    }
+    if (size > 0u64) {
+        _ := _zc_memcpy_bytes(ctx.buffer[0..64], data[data_off..data.len], i64(size))
+    }
+}
+
+pub fn zc_md5_final(result: u8[], ctx: &MD5_CTX) {
+    used: u64 := u64((ctx.lo & 63u32))
+    ctx.buffer[i64(used)] = 128u8
+    used = used +% 1u64
+    available: u64 := 64u64 -% used
+    if (available < 8u64) {
+        _ := _zc_memset_bytes(ctx.buffer[i64(used)..64], 0u8, i64(available))
+        _zc_body_ctx_buf(ctx)
+        used = 0u64
+        available = 64u64
+    }
+    _ := _zc_memset_bytes(ctx.buffer[i64(used)..64], 0u8, i64(available -% 8u64))
+    ctx.lo = ctx.lo << 3u32
+    ctx.buffer[56] = u8(ctx.lo)
+    ctx.buffer[57] = u8(ctx.lo >> 8u32)
+    ctx.buffer[58] = u8(ctx.lo >> 16u32)
+    ctx.buffer[59] = u8(ctx.lo >> 24u32)
+    ctx.buffer[60] = u8(ctx.hi)
+    ctx.buffer[61] = u8(ctx.hi >> 8u32)
+    ctx.buffer[62] = u8(ctx.hi >> 16u32)
+    ctx.buffer[63] = u8(ctx.hi >> 24u32)
+    _zc_body_ctx_buf(ctx)
+    if (result.len >= 16) {
+        result[0]  = u8(ctx.a)
+        result[1]  = u8(ctx.a >> 8u32)
+        result[2]  = u8(ctx.a >> 16u32)
+        result[3]  = u8(ctx.a >> 24u32)
+        result[4]  = u8(ctx.b)
+        result[5]  = u8(ctx.b >> 8u32)
+        result[6]  = u8(ctx.b >> 16u32)
+        result[7]  = u8(ctx.b >> 24u32)
+        result[8]  = u8(ctx.c)
+        result[9]  = u8(ctx.c >> 8u32)
+        result[10] = u8(ctx.c >> 16u32)
+        result[11] = u8(ctx.c >> 24u32)
+        result[12] = u8(ctx.d)
+        result[13] = u8(ctx.d >> 8u32)
+        result[14] = u8(ctx.d >> 16u32)
+        result[15] = u8(ctx.d >> 24u32)
+    }
+    ctx.lo = 0u32
+    ctx.hi = 0u32
+    ctx.a = 0u32
+    ctx.b = 0u32
+    ctx.c = 0u32
+    ctx.d = 0u32
+}
+
+
+fn _zc_write_u32_le(dst: u8[], off: i64, v: u32) {
+    if (off < 0) || (off + 3 >= dst.len) {
+        return
+    }
+    dst[off]     = u8(v)
+    dst[off + 1] = u8(v >> 8u32)
+    dst[off + 2] = u8(v >> 16u32)
+    dst[off + 3] = u8(v >> 24u32)
+}
+
+pub fn zc_compute_dxbc_checksum(dxbc: const u8[], checksum: u32[]) {
+    if (dxbc.len <= 20) || (checksum.len < 4) {
+        return
+    }
+    ctx: MD5_CTX := zeroed[MD5_CTX]()
+    blk: u8[64] := [0u8; 64]
+    zc_md5_init(&ctx)
+
+    length: u64 := u64(dxbc.len - 20)
+    num_bits: u32 := u32(length *% 8u64)
+    num_bits2: u32 := (num_bits >> 2u32) | 1u32
+    leftover: u64 := length & 63u64
+    main_len: u64 := length -% leftover
+
+    if (main_len > 0u64) {
+        zc_md5_update(&ctx, dxbc[20..dxbc.len], main_len)
+    }
+
+    tail_off: i64 := 20 + i64(main_len)
+    if (leftover >= 56u64) {
+        zc_md5_update(&ctx, dxbc[tail_off..dxbc.len], leftover)
+        blk[0] = 0x80u8
+        zc_md5_update(&ctx, blk[0..64], 64u64 -% leftover)
+        _zc_write_u32_le(blk[0..64], 0, num_bits)
+        _zc_write_u32_le(blk[0..64], 60, num_bits2)
+        zc_md5_update(&ctx, blk[0..64], 64u64)
+    } else {
+        nb_buf: u8[4] := [0u8; 4]
+        _zc_write_u32_le(nb_buf[0..4], 0, num_bits)
+        zc_md5_update(&ctx, nb_buf[0..4], 4u64)
+        if (leftover > 0u64) {
+            zc_md5_update(&ctx, dxbc[tail_off..dxbc.len], leftover)
+        }
+        pad_bytes: u64 := 60u64 -% leftover
+        blk[0] = 0x80u8
+        _zc_write_u32_le(blk[0..64], i64(pad_bytes) - 4, num_bits2)
+        zc_md5_update(&ctx, blk[0..64], pad_bytes)
+    }
+
+    checksum[0] = ctx.a
+    checksum[1] = ctx.b
+    checksum[2] = ctx.c
+    checksum[3] = ctx.d
+}
