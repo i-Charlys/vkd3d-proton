@@ -49,6 +49,21 @@
 #include <limits.h>
 #include <stdbool.h>
 
+/* ZC Sovereign 0-syscall lock-free SPSC ring (`ZcPosixFastPipe`) & atomic fast mutex (`ZcPosixFastMutex`) */
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeclaration-after-statement"
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#endif
+#include "zc_posix_fastpipe.h"
+#include "zc_posix_fastsync.h"
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+
+#define VKD3D_ZC_RING_CAP 65536u
+
 #define VK_CALL(f) (vk_procs->f)
 
 #define MAKE_MAGIC(a,b,c,d) (((uint32_t)a) | (((uint32_t)b) << 8) | (((uint32_t)c) << 16) | (((uint32_t)d) << 24))
@@ -303,6 +318,13 @@ struct vkd3d_fence_worker
     uint32_t enqueued_fence_count;
     struct vkd3d_waiting_fence *enqueued_fences;
     size_t enqueued_fences_size;
+
+    /* ZC 0-syscall fast ring + atomic mutex + adaptive spin/sleep state */
+    _Alignas(64) ZcPosixFastPipe zc_fence_pipe;
+    uint8_t *zc_fence_ring;
+    _Alignas(64) ZcPosixFastMutex zc_fence_wlock;
+    _Alignas(64) _Atomic uint32_t zc_fence_sleeping;
+    _Alignas(64) _Atomic uint32_t zc_fence_overflow;
 
     struct d3d12_device *device;
     struct d3d12_command_queue *queue;
@@ -3934,6 +3956,12 @@ struct d3d12_command_queue
     pthread_mutex_t queue_lock;
     pthread_cond_t queue_cond;
     pthread_t submission_thread;
+
+    /* ZC 0-syscall fast submission ring (eliminates memmove + futex wakeups on active frames) */
+    _Alignas(64) ZcPosixFastPipe zc_sub_pipe;
+    uint8_t *zc_sub_ring;
+    _Alignas(64) _Atomic uint32_t zc_queue_sleeping;
+    _Alignas(64) _Atomic uint32_t zc_queue_overflow;
 
     struct d3d12_command_queue_submission *submissions;
     size_t submissions_count;
