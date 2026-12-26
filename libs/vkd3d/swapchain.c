@@ -1555,6 +1555,14 @@ static HRESULT dxgi_vk_swap_chain_init_sync_objects(struct dxgi_vk_swap_chain *c
      * This effect has been observed in enough games now that it's too risky to enable that behavior by default. */
     chain->frame_latency_internal = DEFAULT_FRAME_LATENCY;
 
+    /* ZC Sovereign (TITAN RTX TU102 0x1e02 @ 240 Hz): default to 1-frame internal swapchain latency
+     * unless explicitly overridden via VKD3D_SWAPCHAIN_LATENCY_FRAMES. */
+    if (chain->queue->device->device_info.properties2.properties.vendorID == VKD3D_VENDOR_ID_NVIDIA &&
+            chain->queue->device->device_info.properties2.properties.deviceID == 0x1e02)
+    {
+        chain->frame_latency_internal = 1;
+    }
+
     if (vkd3d_get_env_var("VKD3D_SWAPCHAIN_LATENCY_FRAMES", env, sizeof(env)))
     {
         latency_override = strtoul(env, NULL, 0);
