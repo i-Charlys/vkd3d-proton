@@ -83,6 +83,7 @@ vkd3d_src = [
   'utils.c',
   'debug_ring.c',
   'va_map.c',
+  'zc_vkd3d_hot_abi.c',
   'vkd3d_main.c',
   'raytracing_pipeline.c',
   'state_object_common.c',

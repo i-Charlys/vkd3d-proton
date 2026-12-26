@@ -1,0 +1,52 @@
+// Pure ZC hot-path kernels for vkd3d-proton (znver4, zero-malloc, zero-unsafe, AARA-verified)
+
+pub fn zc_hash_combine_u32(old_hash: u32, new_hash: u32) -> u32 {
+    old_hash ^ (new_hash + 0x9e3779b9u32 + (old_hash << 6u32) + (old_hash >> 2u32))
+}
+
+pub fn zc_hash_bytes_fast(data: const u8[], len: u64) -> u32 {
+    lim := i64(len)
+    if lim > data.len {
+        lim = data.len
+    }
+    if lim < 0 {
+        lim = 0
+    }
+    nwords := lim / 4
+    h: u32 := 0u32
+    for wi in 0..nwords {
+        i := wi * 4
+        w0 := u32(data[i])
+        w1 := u32(data[i + 1]) << 8u32
+        w2 := u32(data[i + 2]) << 16u32
+        w3 := u32(data[i + 3]) << 24u32
+        w := w0 | w1 | w2 | w3
+        h = h ^ (w + 0x9e3779b9u32 + (h << 6u32) + (h >> 2u32))
+    }
+    h
+}
+
+pub fn zc_va_bsearch_range(va_starts: const u64[], va_ends: const u64[], count: u64, va: u64) -> i64 {
+    hi := i64(count)
+    if hi > va_starts.len {
+        hi = va_starts.len
+    }
+    if hi > va_ends.len {
+        hi = va_ends.len
+    }
+    lo: i64 := 0
+    for _step in 0..64 {
+        if lo >= hi {
+            stop
+        }
+        mid := lo + ((hi - lo) >> 1)
+        if va < va_starts[mid] {
+            hi = mid
+        } else if va >= va_ends[mid] {
+            lo = mid + 1
+        } else {
+            return mid
+        }
+    }
+    -1
+}
