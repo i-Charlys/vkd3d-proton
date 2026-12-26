@@ -44,7 +44,11 @@ static struct vkd3d_va_block *vkd3d_va_map_find_block(struct vkd3d_va_map *va_ma
     if (!tree)
         return NULL;
 
-    return &tree->blocks[vkd3d_va_map_get_block_address(va)];
+    {
+        struct vkd3d_va_block *blk = &tree->blocks[vkd3d_va_map_get_block_address(va)];
+        __builtin_prefetch(blk, 0, 3);
+        return blk;
+    }
 }
 
 static struct vkd3d_va_block *vkd3d_va_map_get_block(struct vkd3d_va_map *va_map, VkDeviceAddress va)
@@ -102,9 +106,15 @@ static struct vkd3d_unique_resource *vkd3d_va_map_find_small_entry(struct vkd3d_
     while (lo < hi)
     {
         struct vkd3d_unique_resource *r;
-        size_t i = lo + (hi - lo) / 2;
+        size_t i = lo + ((hi - lo) >> 1);
 
         r = va_map->small_entries[i];
+        /* ZC AMAC software prefetch: hide L2/L3 latency for next binary-search probe */
+        if (hi - lo > 4)
+        {
+            __builtin_prefetch(va_map->small_entries[lo + ((i - lo) >> 1)], 0, 3);
+            __builtin_prefetch(va_map->small_entries[(i + 1) + ((hi - (i + 1)) >> 1)], 0, 3);
+        }
 
         if (va < r->va)
             hi = i;
@@ -166,7 +176,7 @@ void vkd3d_va_map_insert(struct vkd3d_va_map *va_map, struct vkd3d_unique_resour
                     sizeof(*va_map->small_entries) * (va_map->small_entries_count - index));
 
             va_map->small_entries[index] = resource;
-            va_map->small_entries_count += 1;
+            __atomic_store_n(&va_map->small_entries_count, va_map->small_entries_count + 1, __ATOMIC_RELEASE);
         }
 
         pthread_mutex_unlock(&va_map->mutex);
@@ -209,10 +219,11 @@ void vkd3d_va_map_remove(struct vkd3d_va_map *va_map, const struct vkd3d_unique_
 
         if (vkd3d_va_map_find_small_entry(va_map, resource->va, &index) == resource)
         {
-            va_map->small_entries_count -= 1;
+            size_t new_cnt = va_map->small_entries_count - 1;
 
             memmove(&va_map->small_entries[index], &va_map->small_entries[index + 1],
-                    sizeof(*va_map->small_entries) * (va_map->small_entries_count - index));
+                    sizeof(*va_map->small_entries) * (new_cnt - index));
+            __atomic_store_n(&va_map->small_entries_count, new_cnt, __ATOMIC_RELEASE);
         }
 
         pthread_mutex_unlock(&va_map->mutex);
@@ -232,7 +243,8 @@ static struct vkd3d_unique_resource *vkd3d_va_map_deref_mutable(struct vkd3d_va_
             resource = vkd3d_atomic_ptr_load_explicit(&block->r.resource, vkd3d_memory_order_relaxed);
     }
 
-    if (!resource)
+    /* ZC lock-free fast path: skip pthread_mutex_lock completely when no small (<64KiB) entries exist. */
+    if (!resource && __atomic_load_n(&va_map->small_entries_count, __ATOMIC_ACQUIRE) != 0)
     {
         pthread_mutex_lock(&va_map->mutex);
         resource = vkd3d_va_map_find_small_entry(va_map, va, NULL);
