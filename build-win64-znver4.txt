@@ -7,8 +7,12 @@ widl-mingw-tools-fallback = 'x86_64-w64-mingw32-widl'
 windres = 'x86_64-w64-mingw32-windres'
 
 [built-in options]
-c_args = ['-march=znver4', '-mtune=znver4', '-mno-avx512f', '-mprefer-vector-width=256', '-O3', '-fno-semantic-interposition', '-ffunction-sections', '-fdata-sections', '-I/usr/local/include/zc_csrc']
-cpp_args = ['-march=znver4', '-mtune=znver4', '-mno-avx512f', '-mprefer-vector-width=256', '-O3', '-fno-semantic-interposition', '-ffunction-sections', '-fdata-sections', '-I/usr/local/include/zc_csrc']
+# Zen 4 microarchitecture tuning + Win64 ABI safe stack alignment:
+# Win64 only guarantees 16-byte stack alignment; forcing -mprefer-vector-width=128
+# + -mincoming-stack-boundary=4 + -mstackrealign prevents GCC 16 from emitting
+# 32-byte aligned `vmovdqa %ymm, off(%rsp)` that #GP crashes on Win64 threads.
+c_args = ['-march=znver4', '-mtune=znver4', '-mno-avx512f', '-mprefer-vector-width=128', '-mincoming-stack-boundary=4', '-mstackrealign', '-O3', '-fno-semantic-interposition', '-ffunction-sections', '-fdata-sections', '-I/usr/local/include/zc_csrc']
+cpp_args = ['-march=znver4', '-mtune=znver4', '-mno-avx512f', '-mprefer-vector-width=128', '-mincoming-stack-boundary=4', '-mstackrealign', '-O3', '-fno-semantic-interposition', '-ffunction-sections', '-fdata-sections', '-I/usr/local/include/zc_csrc']
 c_link_args = ['-Wl,--gc-sections']
 cpp_link_args = ['-Wl,--gc-sections']
 
