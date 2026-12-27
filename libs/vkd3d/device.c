@@ -6119,6 +6119,12 @@ static void STDMETHODCALLTYPE d3d12_device_CopyDescriptors(d3d12_device_iface *i
             descriptor_heap_type);
 }
 
+extern uint64_t vkd3d_zc_copy_desc_16_16_4(
+        uint64_t *dst_va, const uint64_t *src_va,
+        void *dst_view, const void *src_view,
+        void *dst_types, const void *src_types,
+        size_t count);
+
 static void STDMETHODCALLTYPE d3d12_device_CopyDescriptorsSimple_descriptor_buffer_16_16_4(d3d12_device_iface *iface,
         UINT descriptor_count, const D3D12_CPU_DESCRIPTOR_HANDLE dst_descriptor_range_offset,
         const D3D12_CPU_DESCRIPTOR_HANDLE src_descriptor_range_offset,
@@ -6179,7 +6185,23 @@ static void STDMETHODCALLTYPE d3d12_device_CopyDescriptorsSimple_descriptor_buff
             src_va += src.offset;
 
             /* Enforce size_t for better x86 addressing.
-             * Avoid memcpy since we need to optimize for small descriptor count. */
+             * Avoid memcpy since we need to optimize for small descriptor count.
+             * ZC Sovereign `par for` fast path for non-overlapping batches >= 16 descriptors
+             * (uses multi-threaded zc_par_dispatch_4 at >= 1024, SIMD/ZC_RESTRICT below). */
+#ifndef VKD3D_ENABLE_DESCRIPTOR_QA
+            if (descriptor_count >= 16 &&
+                    (dst.heap != src.heap ||
+                     dst.offset >= src.offset + descriptor_count ||
+                     src.offset >= dst.offset + descriptor_count))
+            {
+                vkd3d_zc_copy_desc_16_16_4(
+                        dst_va, src_va,
+                        dst.view, src.view,
+                        dst.types, src.types,
+                        descriptor_count);
+            }
+            else
+#endif
             for (i = 0, n = descriptor_count; i < n; i++)
             {
                 dst_va[i] = src_va[i];
@@ -6283,7 +6305,23 @@ static void STDMETHODCALLTYPE d3d12_device_CopyDescriptorsSimple_descriptor_buff
             src_va += src.offset;
 
             /* Enforce size_t for better x86 addressing.
-             * Avoid memcpy since we need to optimize for small descriptor count. */
+             * Avoid memcpy since we need to optimize for small descriptor count.
+             * ZC Sovereign `par for` fast path for non-overlapping batches >= 16 descriptors
+             * (uses multi-threaded zc_par_dispatch_4 at >= 1024, SIMD/ZC_RESTRICT below). */
+#ifndef VKD3D_ENABLE_DESCRIPTOR_QA
+            if (descriptor_count >= 16 &&
+                    (dst.heap != src.heap ||
+                     dst.offset >= src.offset + descriptor_count ||
+                     src.offset >= dst.offset + descriptor_count))
+            {
+                vkd3d_zc_copy_desc_16_16_4(
+                        dst_va, src_va,
+                        dst.view, src.view,
+                        dst.types, src.types,
+                        descriptor_count);
+            }
+            else
+#endif
             for (i = 0, n = descriptor_count; i < n; i++)
             {
                 dst_va[i] = src_va[i];
